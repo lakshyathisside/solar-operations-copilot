@@ -1,0 +1,91 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 739 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(VOLTGRID VG-10K HYBRID SOLAR INVERTER - INSTALLATION & SPEC SHEET) Tj
+T* (Section 1: DC PV Input and AC Output Specifications) Tj
+T* (Rated AC Output Power: 10,000 W continuous; Peak Backup Surge: 15,000 VA \(10 sec\).) Tj
+T* (MPPT Operating Voltage Range: 150 V to 850 V DC.) Tj
+T* (Maximum PV Input Voltage: 1000 V DC \(do not exceed even in cold temperatures\).) Tj
+T* (Number of Independent MPPT Trackers: 2 MPPTs, 2 strings per MPPT.) Tj
+T* (Maximum Usable Input Current per MPPT: 26 A \(Short-circuit limit: 32 A\).) Tj
+T* (Maximum Conversion Efficiency: 98.4 percent; European Efficiency: 97.6 percent.) Tj
+T* (Grid Output Voltage: 230/400 V AC three-phase or 240 V split-phase depending on SKU.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 764 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(Section 2: Installation Guidelines, Clearances, and Rapid Shutdown) Tj
+T* (Mounting Location: Install vertically on a non-combustible wall out of direct sun.) Tj
+T* (Enclosure Rating: IP65 weatherproof for indoor or shaded outdoor installation.) Tj
+T* (Required Clearances: 300 mm top, 300 mm bottom, 200 mm left and right.) Tj
+T* (Operating Ambient Temperature: -25 C to +60 C \(derating occurs above 45 C\).) Tj
+T* (Rapid Shutdown Compliance: Integrated SunSpec-compatible transmitter reduces array) Tj
+T* (conductors outside the array boundary to below 30 V within 30 seconds of initiation.) Tj
+T* (Surge Protection: Built-in Type II DC and AC SPDs; external lightning arrestor) Tj
+T* (recommended in high-lightning regions.) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 650 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(Section 3: Fault Codes and Preventive Maintenance) Tj
+T* (Fault Code E01 \(Grid Overvoltage\): AC grid voltage exceeded 264 V; verify utility tap.) Tj
+T* (Fault Code E04 \(Isolation Resistance Low\): PV string ground-fault detected \(< 100 kOhm\).) Tj
+T* (Inspect DC home-run conduit and MC4 connectors for moisture ingress before restarting.) Tj
+T* (Fault Code E09 \(Battery BMS Comm Loss\): Check RS485/CAN termination resistor \(120 Ohm\).) Tj
+T* (Maintenance Schedule: Inspect cooling fans and clean heatsink fins every 6 months.) Tj
+T* (Standard Inverter Warranty: 10 years parts and factory repair coverage.) Tj
+ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000323 00000 n 
+0000001113 00000 n 
+0000001239 00000 n 
+0000002054 00000 n 
+0000002180 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+2881
+%%EOF

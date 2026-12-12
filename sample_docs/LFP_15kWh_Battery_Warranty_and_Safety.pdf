@@ -1,0 +1,67 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 724 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(POWERCELL LFP-15KWH LITHIUM IRON PHOSPHATE BATTERY - SAFETY & SPECS) Tj
+T* (Section 1: Battery Chemistry and Electrical Parameters) Tj
+T* (Chemistry: Lithium Iron Phosphate \(LiFePO4 / LFP\), cobalt-free thermal stability.) Tj
+T* (Usable Energy Capacity: 14.3 kWh \(Nominal Total Energy: 15.0 kWh\).) Tj
+T* (Nominal DC Voltage: 51.2 V \(Operating Range: 44.8 V to 57.6 V\).) Tj
+T* (Maximum Continuous Charge/Discharge Current: 150 A \(7.68 kW continuous\).) Tj
+T* (Recommended Depth of Discharge \(DoD\): 95 percent.) Tj
+T* (Cycle Life Rating: 6,000 cycles at 90 percent DoD and 25 C to 80 percent State of Health.) Tj
+T* (Ingress Protection: IP65 floor-standing or wall-mounted cabinet.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 637 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(Section 2: Operating Conditions and 10-Year Warranty Terms) Tj
+T* (Charge Temperature Range: 0 C to +50 C \(BMS blocks charging below 0 C to prevent plating\).) Tj
+T* (Discharge Temperature Range: -10 C to +55 C.) Tj
+T* (Storage Requirement: Store at 40 to 60 percent State of Charge and recharge every 6 months.) Tj
+T* (Warranty Coverage: 10 years OR 45 MWh total energy throughput, whichever comes first.) Tj
+T* (End-of-Warranty Capacity Guarantee: Minimum 70 percent retained usable capacity at Year 10.) Tj
+T* (Fire Safety Clearance: Maintain at least 500 mm from combustible materials and exits.) Tj
+ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000001092 00000 n 
+0000001218 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1906
+%%EOF

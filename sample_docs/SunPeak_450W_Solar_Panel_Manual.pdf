@@ -1,0 +1,97 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 719 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(SUNPEAK SP-450M MONOCRYSTALLINE SOLAR MODULE - TECHNICAL MANUAL) Tj
+T* (Section 1: Electrical Characteristics at STC \(1000 W/m2, 25 C, AM1.5\)) Tj
+T* (Maximum Power \(Pmax\): 450 Wp \(+/- 3 percent power tolerance\).) Tj
+T* (Open-Circuit Voltage \(Voc\): 49.5 V.) Tj
+T* (Short-Circuit Current \(Isc\): 11.45 A.) Tj
+T* (Maximum Power Voltage \(Vmp\): 41.4 V.) Tj
+T* (Maximum Power Current \(Imp\): 10.87 A.) Tj
+T* (Module Efficiency: 22.1 percent.) Tj
+T* (Maximum System Voltage: 1500 V DC \(IEC / UL\).) Tj
+T* (Maximum Series Fuse Rating: 20 A.) Tj
+T* (Temperature Coefficient of Pmax: -0.34 percent per degree C.) Tj
+T* (Temperature Coefficient of Voc: -0.26 percent per degree C.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 977 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(Section 2: Mechanical Installation and Mounting Clearances) Tj
+T* (Module Dimensions: 1908 mm x 1134 mm x 30 mm. Weight: 23.5 kg.) Tj
+T* (Frame Material: Anodized aluminum alloy with IP68 rated junction box.) Tj
+T* (Minimum Roof Clearance: Maintain at least 100 mm air gap below module frame) Tj
+T* (for passive airflow cooling and fire-class rating compliance.) Tj
+T* (Mounting Clamps: Use M8 stainless steel bolts torqued to 16 to 20 N-m.) Tj
+T* (Do not drill extra holes in the anodized frame; doing so voids the warranty.) Tj
+T* (Snow and Wind Load Rating: 5400 Pa front static load, 2400 Pa rear wind load.) Tj
+T* (Electrical Grounding: Connect equipment grounding conductor \(minimum 6 AWG\)) Tj
+T* (to the designated grounding hole marked with the earth symbol on the frame.) Tj
+T* (MC4 Connectors: Ensure mating connectors click firmly and are never disconnected) Tj
+T* (under DC load. Maintain a minimum cable bend radius of 40 mm.) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 607 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(Section 3: Product and Linear Power Output Warranty) Tj
+T* (Product Workmanship Warranty: 12 years against defects in materials and assembly.) Tj
+T* (Linear Power Output Warranty: 25 years from original installation date.) Tj
+T* (First-year degradation shall not exceed 2.0 percent of nameplate Pmax.) Tj
+T* (Annual degradation from Year 2 through Year 25 shall not exceed 0.45 percent/year.) Tj
+T* (Guaranteed output at Year 25 is at least 87.2 percent of nominal rated power.) Tj
+T* (Warranty claims require module serial number, proof of purchase, and flash-test log.) Tj
+ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000323 00000 n 
+0000001093 00000 n 
+0000001219 00000 n 
+0000002247 00000 n 
+0000002373 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+3031
+%%EOF
