@@ -55,6 +55,17 @@ def _get_bool_env(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _get_float_env(name: str, default: float) -> float:
+    """Read a float environment variable with a clear error on invalid input."""
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Environment variable {name} must be a number, got {raw!r}.") from exc
+
+
 def _parse_fallback_order(raw: str) -> tuple[str, ...]:
     """Parse and validate comma-separated fallback provider order."""
     items = [item.strip().lower() for item in raw.split(",") if item.strip()]
@@ -76,7 +87,7 @@ def _parse_fallback_order(raw: str) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Settings:
-    """Immutable runtime settings for the Solar Operations Copilot."""
+    """Immutable runtime settings for the AI Knowledge & Analytics Assistant."""
 
     llm_provider: str
     llm_fallback_order: tuple[str, ...]
@@ -89,16 +100,29 @@ class Settings:
     groq_model: str
     ollama_base_url: str
     ollama_model: str
+    ollama_num_gpu: int
     anthropic_api_key: str
     claude_model: str
     embedding_model_name: str
     chunk_size: int
     chunk_overlap: int
     top_k_results: int
+    retrieval_mode: str
+    semantic_candidates: int
+    bm25_candidates: int
+    rrf_k: int
+    rerank_enabled: bool
+    rerank_model_name: str
+    min_similarity: float
+    min_rerank_score: float
+    llm_overall_timeout_seconds: int
+    max_history_turns: int
+    summary_batch_chars: int
     max_file_size_mb: int
     upload_dir: Path
     chroma_db_dir: Path
     chroma_collection_name: str
+    bm25_index_path: Path
     backend_url: str
 
     def __post_init__(self) -> None:
@@ -117,12 +141,30 @@ class Settings:
             raise ValueError("CHUNK_OVERLAP must be >= 0 and strictly less than CHUNK_SIZE.")
         if self.top_k_results <= 0:
             raise ValueError("TOP_K_RESULTS must be greater than 0.")
+        if self.retrieval_mode not in {"semantic", "hybrid", "hybrid_rerank"}:
+            raise ValueError(
+                "RETRIEVAL_MODE must be semantic, hybrid, or hybrid_rerank, "
+                f"got {self.retrieval_mode!r}."
+            )
+        if self.semantic_candidates <= 0 or self.bm25_candidates <= 0:
+            raise ValueError("SEMANTIC_CANDIDATES and BM25_CANDIDATES must be greater than 0.")
+        if self.rrf_k <= 0:
+            raise ValueError("RRF_K must be greater than 0.")
+        if not 0.0 <= self.min_similarity <= 1.0:
+            raise ValueError("MIN_SIMILARITY must be between 0 and 1.")
+        if self.llm_overall_timeout_seconds <= 0:
+            raise ValueError("LLM_OVERALL_TIMEOUT_SECONDS must be greater than 0.")
+        if self.max_history_turns <= 0:
+            raise ValueError("MAX_HISTORY_TURNS must be greater than 0.")
+        if self.summary_batch_chars < 1000:
+            raise ValueError("SUMMARY_BATCH_CHARS must be at least 1000.")
         if self.max_file_size_mb <= 0:
             raise ValueError("MAX_FILE_SIZE_MB must be greater than 0.")
 
         # Ensure persistent data directories exist on startup.
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self.chroma_db_dir.mkdir(parents=True, exist_ok=True)
+        self.bm25_index_path.parent.mkdir(parents=True, exist_ok=True)
 
     @property
     def max_file_size_bytes(self) -> int:
@@ -190,21 +232,37 @@ def load_settings() -> Settings:
         llm_request_timeout_seconds=_get_int_env("LLM_REQUEST_TIMEOUT_SECONDS", 45),
         llm_max_retries=_get_int_env("LLM_MAX_RETRIES", 1),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
         groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip(),
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip(),
         ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip(),
+        ollama_num_gpu=_get_int_env("OLLAMA_NUM_GPU", -1),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         claude_model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514").strip(),
         embedding_model_name=os.getenv("EMBEDDING_MODEL_NAME", "all-MiniLM-L6-v2").strip(),
         chunk_size=_get_int_env("CHUNK_SIZE", 800),
         chunk_overlap=_get_int_env("CHUNK_OVERLAP", 150),
         top_k_results=_get_int_env("TOP_K_RESULTS", 4),
+        retrieval_mode=os.getenv("RETRIEVAL_MODE", "hybrid").strip().lower(),
+        semantic_candidates=_get_int_env("SEMANTIC_CANDIDATES", 8),
+        bm25_candidates=_get_int_env("BM25_CANDIDATES", 8),
+        rrf_k=_get_int_env("RRF_K", 60),
+        rerank_enabled=_get_bool_env("RERANK_ENABLED", True),
+        rerank_model_name=os.getenv(
+            "RERANK_MODEL_NAME", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+        ).strip(),
+        min_similarity=_get_float_env("MIN_SIMILARITY", 0.30),
+        min_rerank_score=_get_float_env("MIN_RERANK_SCORE", -2.0),
+        llm_overall_timeout_seconds=_get_int_env("LLM_OVERALL_TIMEOUT_SECONDS", 120),
+        max_history_turns=_get_int_env("MAX_HISTORY_TURNS", 6),
+        summary_batch_chars=_get_int_env("SUMMARY_BATCH_CHARS", 6000),
         max_file_size_mb=_get_int_env("MAX_FILE_SIZE_MB", 20),
         upload_dir=_resolve_path(os.getenv("UPLOAD_DIR", "data/uploads")),
         chroma_db_dir=_resolve_path(os.getenv("CHROMA_DB_DIR", "data/chroma_db")),
+        # Keep the existing collection name so previously indexed vectors stay usable.
         chroma_collection_name=os.getenv("CHROMA_COLLECTION_NAME", "solar_documents").strip(),
+        bm25_index_path=_resolve_path(os.getenv("BM25_INDEX_PATH", "data/bm25_index.json")),
         backend_url=os.getenv("BACKEND_URL", "http://127.0.0.1:8000").strip(),
     )
 

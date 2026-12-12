@@ -57,20 +57,24 @@ def compute_file_hash(file_bytes: bytes) -> str:
     return hashlib.sha256(file_bytes).hexdigest()
 
 
-def validate_pdf_upload(filename: str, file_bytes: bytes, max_size_bytes: int) -> None:
-    """Validate uploaded filename, size, and PDF magic header."""
-    if not filename or not filename.lower().endswith(".pdf"):
-        raise PDFProcessingError("Invalid file type. Only .pdf files are supported.", status_code=400)
-
+def _check_size(file_bytes: bytes, max_size_bytes: int) -> None:
+    """Reject empty files and files over the configured limit."""
     if not file_bytes:
-        raise PDFProcessingError("Uploaded PDF file is empty.", status_code=400)
-
+        raise PDFProcessingError("Uploaded file is empty.", status_code=400)
     if len(file_bytes) > max_size_bytes:
         max_mb = max_size_bytes // (1024 * 1024)
         raise PDFProcessingError(
             f"File exceeds the maximum allowed size of {max_mb} MB.",
             status_code=413,
         )
+
+
+def validate_pdf_upload(filename: str, file_bytes: bytes, max_size_bytes: int) -> None:
+    """Validate uploaded filename, size, and PDF magic header."""
+    if not filename or not filename.lower().endswith(".pdf"):
+        raise PDFProcessingError("Invalid file type. Only .pdf files are supported.", status_code=400)
+
+    _check_size(file_bytes, max_size_bytes)
 
     # Check the PDF magic bytes (%PDF-) to catch non-PDF files renamed to .pdf.
     if not file_bytes.lstrip().startswith(b"%PDF-"):
@@ -151,6 +155,60 @@ def extract_text_from_pdf(filename: str, file_bytes: bytes) -> ExtractedDocument
         file_hash=file_hash,
         total_pages=total_pages,
         pages=extracted_pages,
+    )
+
+
+def extract_text_from_plaintext(filename: str, file_bytes: bytes) -> ExtractedDocument:
+    """Extract UTF-8 text from a TXT or Markdown file.
+
+    Plain text has no real pages. The file is split into logical pages of about
+    2,000 characters so citations can still point at a stable location.
+    """
+    safe_name = sanitize_filename(filename)
+    file_hash = compute_file_hash(file_bytes)
+    document_id = file_hash[:16]
+
+    try:
+        text = file_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PDFProcessingError(
+            f"'{safe_name}' is not valid UTF-8 text.",
+            status_code=400,
+        ) from exc
+
+    text = text.replace("\x00", "").strip()
+    if not text:
+        raise PDFProcessingError(f"'{safe_name}' does not contain any text.", status_code=400)
+
+    page_size = 2000
+    pages: list[PageContent] = []
+    for offset in range(0, len(text), page_size):
+        piece = text[offset : offset + page_size].strip()
+        if piece:
+            pages.append(PageContent(page_number=len(pages) + 1, text=piece))
+
+    return ExtractedDocument(
+        document_id=document_id,
+        filename=safe_name,
+        file_hash=file_hash,
+        total_pages=len(pages),
+        pages=pages,
+    )
+
+
+def prepare_document(filename: str, file_bytes: bytes, max_size_bytes: int) -> ExtractedDocument:
+    """Validate an upload and extract text from PDF, TXT, or Markdown."""
+    extension = Path(filename or "").suffix.lower()
+    if extension == ".pdf":
+        validate_pdf_upload(filename=filename, file_bytes=file_bytes, max_size_bytes=max_size_bytes)
+        return extract_text_from_pdf(filename=filename, file_bytes=file_bytes)
+    if extension in {".txt", ".md", ".markdown"}:
+        _check_size(file_bytes, max_size_bytes)
+        return extract_text_from_plaintext(filename=filename, file_bytes=file_bytes)
+    raise PDFProcessingError(
+        "Unsupported file type. Upload a PDF, TXT, or Markdown file. "
+        "Scanned image-only PDFs are not supported in this version.",
+        status_code=400,
     )
 
 

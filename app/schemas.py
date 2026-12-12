@@ -6,6 +6,13 @@ from pydantic import BaseModel, Field, field_validator
 from app.config import settings
 
 
+class ChatTurn(BaseModel):
+    """One prior user or assistant message."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
 class UploadResponse(BaseModel):
     """Response returned after uploading and indexing a PDF document."""
 
@@ -25,8 +32,8 @@ class AskRequest(BaseModel):
         ...,
         min_length=1,
         max_length=2000,
-        description="Natural-language question about the uploaded solar documents.",
-        examples=["What is the linear power warranty period for the solar module?"],
+        description="Natural-language question about the uploaded documents.",
+        examples=["What is the open-circuit voltage of the module?"],
     )
     top_k: int = Field(
         default=settings.top_k_results,
@@ -41,6 +48,20 @@ class AskRequest(BaseModel):
     local_only: bool | None = Field(
         default=None,
         description="When true, forces local-only Ollama inference and blocks all external API calls.",
+    )
+    retrieval_mode: Literal["semantic", "hybrid", "hybrid_rerank"] | None = Field(
+        default=None,
+        description="semantic, hybrid (BM25 + vectors), or hybrid_rerank.",
+    )
+    document_ids: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Optional document ids. Empty means search every indexed document.",
+    )
+    history: list[ChatTurn] = Field(
+        default_factory=list,
+        max_length=12,
+        description="Prior turns used only to resolve follow-up questions.",
     )
 
     @field_validator("question")
@@ -73,6 +94,10 @@ class AskResponse(BaseModel):
     fallback_triggered: bool = False
     fallback_reason: str | None = None
     local_only: bool = False
+    retrieval_time_seconds: float = 0.0
+    generation_time_seconds: float = 0.0
+    total_time_seconds: float = 0.0
+    latency_ms: float = 0.0
     sources: list[SourceReference]
 
 
@@ -125,3 +150,43 @@ class HealthResponse(BaseModel):
     providers: dict[str, ProviderStatus]
     indexed_documents: int
     indexed_chunks: int
+    retrieval_mode: str = "semantic"
+    bm25_chunks: int = 0
+    reranker_cached: bool = False
+
+
+class SummarizeRequest(BaseModel):
+    """Request a summary of one or more indexed documents."""
+
+    document_ids: list[str] = Field(..., min_length=1, max_length=20)
+    style: Literal["short", "detailed", "bullets", "executive", "takeaways", "custom"] = "short"
+    custom_instruction: str | None = Field(default=None, max_length=1000)
+    provider: Literal["auto", "groq", "gemini", "ollama", "claude"] | None = None
+    local_only: bool | None = None
+
+
+class SummarizeResponse(BaseModel):
+    """Summary plus the provider that wrote it."""
+
+    summary: str
+    style: str
+    document_ids: list[str]
+    filenames: list[str]
+    chunks_covered: int
+    map_reduce: bool
+    provider_used: str
+    model_used: str
+    requested_provider: str
+    fallback_triggered: bool = False
+    fallback_reason: str | None = None
+    local_only: bool = False
+    latency_ms: float = 0
+
+
+class EvaluationRunRequest(BaseModel):
+    """Optional limits for an evaluation run."""
+
+    k: int = Field(default=4, ge=1, le=10)
+    include_rerank: bool = True
+    generation_limit: int = Field(default=4, ge=1, le=8)
+    provider: Literal["auto", "groq", "gemini", "ollama", "claude"] | None = None

@@ -25,6 +25,7 @@ class RetrievedChunk:
     filename: str
     page_number: int
     similarity_score: float
+    chunk_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -109,22 +110,58 @@ class VectorStore:
         )
         return len(ids), False
 
+    def export_records(self) -> list[dict[str, str | int]]:
+        """Return every stored chunk as a plain dict (used to sync the BM25 index)."""
+        if self._collection.count() == 0:
+            return []
+
+        raw = self._collection.get(include=["documents", "metadatas"])
+        records: list[dict[str, str | int]] = []
+        for chunk_id, text, meta in zip(
+            raw.get("ids", []),
+            raw.get("documents", []),
+            raw.get("metadatas", []),
+        ):
+            meta = meta or {}
+            records.append(
+                {
+                    "chunk_id": chunk_id,
+                    "text": text or "",
+                    "document_id": str(meta.get("document_id", "")),
+                    "filename": str(meta.get("filename", "unknown")),
+                    "page_number": int(meta.get("page_number", 0)),
+                    "chunk_index": int(meta.get("chunk_index", 0)),
+                }
+            )
+        return records
+
     def similarity_search(
         self,
         query_embedding: list[float],
         top_k: int = settings.top_k_results,
+        document_ids: list[str] | None = None,
     ) -> list[RetrievedChunk]:
         """Find the top_k most semantically similar chunks in ChromaDB."""
-        total_chunks = self._collection.count()
-        if total_chunks == 0:
+        where = None
+        if document_ids:
+            where = {"document_id": {"$in": list(document_ids)}}
+            matched = self._collection.get(where=where, include=[])
+            available = len(matched.get("ids", []))
+        else:
+            available = self._collection.count()
+
+        if available == 0:
             return []
 
-        effective_k = min(top_k, total_chunks)
-        results = self._collection.query(
-            query_embeddings=[query_embedding],
-            n_results=effective_k,
-            include=["documents", "metadatas", "distances"],
-        )
+        effective_k = min(top_k, available)
+        query_kwargs: dict = {
+            "query_embeddings": [query_embedding],
+            "n_results": effective_k,
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if where is not None:
+            query_kwargs["where"] = where
+        results = self._collection.query(**query_kwargs)
 
         ids = results.get("ids", [[]])[0]
         documents = results.get("documents", [[]])[0]
@@ -143,6 +180,7 @@ class VectorStore:
                     filename=str(meta.get("filename", "unknown.pdf")),
                     page_number=int(meta.get("page_number", 0)),
                     similarity_score=round(similarity, 4),
+                    chunk_index=int(meta.get("chunk_index", 0)),
                 )
             )
 

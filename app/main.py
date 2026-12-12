@@ -1,8 +1,8 @@
-"""FastAPI backend entrypoint for the Solar Operations Copilot.
+"""FastAPI backend for the AI Knowledge & Analytics Assistant.
 
-Exposes REST endpoints for PDF ingestion, document management, health checks,
-and hybrid multi-LLM RAG question answering (Groq -> Gemini -> Ollama fallback
-plus Local-Only privacy mode).
+Document upload, hybrid retrieval, multi-LLM answers, summaries, and evaluation
+all stay on 127.0.0.1. This is a local portfolio service, not a hardened
+production deployment.
 """
 
 from contextlib import asynccontextmanager
@@ -30,8 +30,11 @@ from app.schemas import (
     HealthResponse,
     ProviderStatus,
     SourceReference,
+    SummarizeRequest,
+    SummarizeResponse,
     UploadResponse,
 )
+from app.summarizer import summarize_documents
 from app.text_chunker import chunk_document
 from app.vector_store import get_vector_store
 
@@ -260,6 +263,10 @@ def ask_question(payload: AskRequest) -> AskResponse:
         fallback_triggered=result.fallback_triggered,
         fallback_reason=result.fallback_reason,
         local_only=result.local_only,
+        retrieval_time_seconds=result.retrieval_time_seconds,
+        generation_time_seconds=result.generation_time_seconds,
+        total_time_seconds=result.total_time_seconds,
+        latency_ms=result.latency_ms,
         sources=[
             SourceReference(
                 document_id=src.document_id,
@@ -271,3 +278,24 @@ def ask_question(payload: AskRequest) -> AskResponse:
             for src in result.sources
         ],
     )
+
+
+@app.post("/summarize", response_model=SummarizeResponse, tags=["RAG"])
+def summarize_endpoint(payload: SummarizeRequest) -> SummarizeResponse:
+    """Generate a grounded short, detailed, or key-takeaways summary for selected PDF(s)."""
+    pipeline = get_rag_pipeline()
+    vector_store = get_vector_store()
+    try:
+        summary_data = summarize_documents(
+            pipeline=pipeline,
+            vector_store=vector_store,
+            document_ids=payload.document_ids,
+            style=payload.style,
+            custom_instruction=payload.custom_instruction,
+            provider=payload.provider,
+            local_only=payload.local_only,
+        )
+    except RAGPipelineError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    return SummarizeResponse(**summary_data)

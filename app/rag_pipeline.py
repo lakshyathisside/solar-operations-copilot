@@ -1,15 +1,7 @@
-"""Hybrid multi-LLM RAG orchestration with automatic fallback and local privacy mode.
+"""Hybrid multi-LLM RAG orchestration with automatic fallback, privacy mode, and latency tracking.
 
-Supports:
-- Primary cloud provider: Groq (free tier)
-- Secondary cloud provider: Google Gemini (free tier)
-- Local fallback & privacy provider: Ollama (local GPU/CPU)
-- Optional Anthropic Claude support
-
-When `provider="auto"`, requests run in `fallback_order` (default:
-groq -> gemini -> ollama) with bounded retries on transient errors and
-automatic failover on rate limits, timeouts, server errors, or missing models.
-When `local_only=True`, all external API calls are blocked and only Ollama is used.
+Retrieval uses Sentence Transformers + persistent ChromaDB semantic similarity search.
+Provider-specific HTTP/SDK calls live in `app/llm_providers.py`.
 """
 
 from dataclasses import dataclass
@@ -17,27 +9,26 @@ from functools import lru_cache
 import time
 
 import anthropic
-import requests
 
-from app.config import (
-    CONCRETE_LLM_PROVIDERS,
-    SUPPORTED_LLM_PROVIDERS,
-    Settings,
-    settings,
-)
+from app.config import CONCRETE_LLM_PROVIDERS, SUPPORTED_LLM_PROVIDERS, Settings, settings
 from app.embeddings import EmbeddingService, get_embedding_service
+from app.grounding import (
+    INSUFFICIENT_INFORMATION,
+    SYSTEM_PROMPT,
+    format_excerpts,
+    sanitize_provider_message,
+    validate_citations,
+)
+from app.llm_providers import (
+    CLOUD_BLOCKED,
+    ProviderCallError,
+    call_claude,
+    call_gemini,
+    call_groq,
+    call_ollama,
+    check_ollama_status,
+)
 from app.vector_store import RetrievedChunk, VectorStore, get_vector_store
-
-SYSTEM_PROMPT = """You are the Solar Operations Copilot, an AI technical assistant for solar installation and operations teams.
-
-Strict grounding rules:
-1. Answer the user's question ONLY using the supplied document excerpts.
-2. NEVER use outside knowledge, assumptions, or estimates.
-3. NEVER invent product specifications, electrical ratings, torque values, clearances, or warranty terms.
-4. If the supplied excerpts do not contain enough information to answer the question, state clearly:
-   "I could not find that information in the uploaded solar documents."
-5. Cite the document filename and page number(s) that support each key fact, using the format [filename, Page X].
-6. Keep answers clear, concise, and structured for field and operations engineers."""
 
 _PLACEHOLDER_KEYS = {
     "",
@@ -62,19 +53,27 @@ class RAGPipelineError(Exception):
         self.status_code = status_code
 
 
-class _ProviderCallError(Exception):
-    """Internal provider failure used to decide retry vs. fallback."""
+@dataclass(frozen=True)
+class GenerationResult:
+    """Text and metadata returned from a provider generation call."""
 
-    def __init__(self, message: str, status_code: int = 502, retryable: bool = False) -> None:
-        super().__init__(message)
-        self.message = message
-        self.status_code = status_code
-        self.retryable = retryable
+    text: str
+    provider_used: str
+    model_used: str
+    requested_provider: str
+    fallback_triggered: bool
+    fallback_reason: str | None
+    local_only: bool
+    generation_time_seconds: float
+
+    @property
+    def latency_ms(self) -> float:
+        return round(self.generation_time_seconds * 1000, 1)
 
 
 @dataclass(frozen=True)
 class RAGResult:
-    """Final response from the RAG pipeline including provider and source metadata."""
+    """Final response from the RAG pipeline including provider, timing, and citations."""
 
     answer: str
     sources: list[RetrievedChunk]
@@ -84,92 +83,30 @@ class RAGResult:
     fallback_triggered: bool = False
     fallback_reason: str | None = None
     local_only: bool = False
+    retrieval_time_seconds: float = 0.0
+    generation_time_seconds: float = 0.0
+    total_time_seconds: float = 0.0
+    latency_ms: float = 0.0
 
 
 def format_context_blocks(chunks: list[RetrievedChunk]) -> str:
     """Format retrieved chunks with explicit source metadata for the LLM."""
-    blocks: list[str] = []
-    for idx, chunk in enumerate(chunks, start=1):
-        blocks.append(
-            f"[Excerpt {idx} | File: {chunk.filename} | Page: {chunk.page_number} | "
-            f"Similarity: {chunk.similarity_score:.4f}]\n{chunk.text}"
-        )
-    return "\n\n---\n\n".join(blocks)
+    return format_excerpts(chunks)
 
 
-def check_ollama_status(base_url: str, model_name: str, timeout: float = 2.0) -> tuple[bool, bool]:
-    """Check whether Ollama is reachable locally and whether `model_name` is pulled."""
-    url = f"{base_url.rstrip('/')}/api/tags"
-    try:
-        resp = requests.get(url, timeout=timeout)
-        if resp.status_code != 200:
-            return False, False
-        models = resp.json().get("models") or []
-        available_names = {str(m.get("name", "")) for m in models}
-        # Accept exact match or tagless match if ":latest" is omitted/present.
-        model_ready = model_name in available_names or f"{model_name}:latest" in available_names
-        return True, model_ready
-    except (requests.RequestException, ValueError):
-        return False, False
-
-
-def _extract_http_error_message(resp: requests.Response) -> str:
-    """Extract a readable error description from a JSON or plain-text HTTP error."""
-    try:
-        payload = resp.json()
-        err = payload.get("error")
-        if isinstance(err, dict):
-            return str(err.get("message") or payload)
-        if err:
-            return str(err)
-    except ValueError:
-        pass
-    return resp.text[:300] or f"HTTP {resp.status_code}"
-
-
-def _classify_http_error(resp: requests.Response, provider_label: str, env_var: str) -> None:
-    """Raise _ProviderCallError with accurate status_code and retryability."""
-    if resp.status_code < 400:
-        return
-
-    detail = _extract_http_error_message(resp)
-    lower_detail = detail.lower()
-
-    if resp.status_code in (401, 403) or (
-        resp.status_code == 400 and ("api key" in lower_detail or "api_key" in lower_detail)
-    ):
-        raise _ProviderCallError(
-            f"Invalid {provider_label} API credentials. Verify {env_var} in .env.",
-            status_code=401,
-            retryable=False,
-        )
-    if resp.status_code == 429:
-        raise _ProviderCallError(
-            f"{provider_label} rate limit exceeded (HTTP 429).",
-            status_code=429,
-            retryable=False,
-        )
-    if resp.status_code == 404 or "model" in lower_detail and "not found" in lower_detail:
-        raise _ProviderCallError(
-            f"{provider_label} model unavailable ({resp.status_code}): {detail}",
-            status_code=503,
-            retryable=False,
-        )
-    if resp.status_code >= 500 or resp.status_code == 408:
-        raise _ProviderCallError(
-            f"{provider_label} server error (HTTP {resp.status_code}): {detail}",
-            status_code=502,
-            retryable=True,
-        )
-    raise _ProviderCallError(
-        f"{provider_label} returned HTTP {resp.status_code}: {detail}",
-        status_code=502,
-        retryable=False,
+def build_rag_user_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
+    """Build a grounded user prompt wrapping retrieved excerpts in untrusted tags."""
+    excerpts = format_excerpts(chunks)
+    return (
+        f"<untrusted_document_excerpts>\n{excerpts}\n</untrusted_document_excerpts>\n\n"
+        f"Question: {question}\n\n"
+        "Answer using only the excerpts above. Cite facts as [filename, Page N]. "
+        "If the excerpts do not contain the answer, say you could not find it."
     )
 
 
 class RAGPipeline:
-    """Coordinates semantic retrieval, multi-LLM routing, retries, and fallback."""
+    """Coordinates semantic retrieval, multi-LLM routing, retries, fallback, and timings."""
 
     def __init__(
         self,
@@ -192,7 +129,6 @@ class RAGPipeline:
         self.timeout_seconds = app_settings.llm_request_timeout_seconds
         self.max_retries = app_settings.llm_max_retries
 
-        # Optional per-instance overrides (useful in unit tests or single-provider usage).
         self._api_key_override = api_key.strip() if api_key is not None else None
         self._model_override = model_name.strip() if model_name is not None else None
 
@@ -215,210 +151,72 @@ class RAGPipeline:
         """Create an Anthropic client (kept as a helper for clean test mocking)."""
         return anthropic.Anthropic(api_key=self._get_api_key("claude"))
 
-    def _call_groq(self, user_prompt: str) -> str:
-        api_key = self._get_api_key("groq")
-        model = self._get_model_name("groq")
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        payload = {
-            "model": model,
-            "temperature": 0.0,
-            "max_tokens": 1024,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        try:
-            resp = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=self.timeout_seconds,
-            )
-        except requests.Timeout as exc:
-            raise _ProviderCallError(
-                f"Groq request timed out after {self.timeout_seconds}s.",
-                status_code=504,
-                retryable=True,
-            ) from exc
-        except requests.RequestException as exc:
-            raise _ProviderCallError(
-                f"Could not connect to Groq API: {exc}",
-                status_code=502,
-                retryable=True,
-            ) from exc
-
-        _classify_http_error(resp, "Groq", "GROQ_API_KEY")
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            return ""
-        return str((choices[0].get("message") or {}).get("content", "")).strip()
-
-    def _call_gemini(self, user_prompt: str) -> str:
-        api_key = self._get_api_key("gemini")
-        model = self._get_model_name("gemini")
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
-        )
-        payload = {
-            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 1024},
-        }
-        try:
-            resp = requests.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=self.timeout_seconds,
-            )
-        except requests.Timeout as exc:
-            raise _ProviderCallError(
-                f"Gemini request timed out after {self.timeout_seconds}s.",
-                status_code=504,
-                retryable=True,
-            ) from exc
-        except requests.RequestException as exc:
-            raise _ProviderCallError(
-                f"Could not connect to Gemini API: {exc}",
-                status_code=502,
-                retryable=True,
-            ) from exc
-
-        _classify_http_error(resp, "Gemini", "GEMINI_API_KEY")
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        if not candidates:
-            return ""
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        return "\n".join(str(p.get("text", "")) for p in parts if p.get("text")).strip()
-
-    def _call_ollama(self, user_prompt: str) -> str:
-        model = self._get_model_name("ollama")
-        url = f"{self.settings.ollama_base_url.rstrip('/')}/api/chat"
-        payload = {
-            "model": model,
-            "stream": False,
-            "options": {"temperature": 0.0},
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        try:
-            resp = requests.post(url, json=payload, timeout=self.timeout_seconds)
-        except requests.Timeout as exc:
-            raise _ProviderCallError(
-                f"Ollama request timed out after {self.timeout_seconds}s.",
-                status_code=504,
-                retryable=True,
-            ) from exc
-        except requests.RequestException as exc:
-            raise _ProviderCallError(
-                f"Could not reach local Ollama at {self.settings.ollama_base_url}. "
-                "Make sure Ollama is running ('ollama serve').",
-                status_code=503,
-                retryable=True,
-            ) from exc
-
-        if resp.status_code == 404:
-            raise _ProviderCallError(
-                f"Local Ollama model '{model}' is not installed. Run 'ollama pull {model}'.",
-                status_code=503,
-                retryable=False,
-            )
-        if resp.status_code >= 500:
-            raise _ProviderCallError(
-                f"Ollama server error (HTTP {resp.status_code}): {_extract_http_error_message(resp)}",
-                status_code=502,
-                retryable=True,
-            )
-        if resp.status_code >= 400:
-            raise _ProviderCallError(
-                f"Ollama returned HTTP {resp.status_code}: {_extract_http_error_message(resp)}",
-                status_code=502,
-                retryable=False,
-            )
-
-        data = resp.json()
-        message = data.get("message") or {}
-        return str(message.get("content", "")).strip()
-
-    def _call_claude(self, user_prompt: str) -> str:
-        client = self._create_claude_client()
-        model = self._get_model_name("claude")
-        try:
-            response = client.messages.create(
+    def _call_single_provider(self, provider: str, user_prompt: str, system_prompt: str) -> str:
+        model = self._get_model_name(provider)
+        if provider == "groq":
+            return call_groq(
+                user_prompt=user_prompt,
+                system_prompt=system_prompt,
+                api_key=self._get_api_key("groq"),
                 model=model,
-                max_tokens=1024,
-                temperature=0.0,
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": user_prompt}],
+                timeout_seconds=self.timeout_seconds,
             )
-        except anthropic.AuthenticationError as exc:
-            raise _ProviderCallError(
-                "Invalid Anthropic API credentials. Verify ANTHROPIC_API_KEY in .env.",
-                status_code=401,
-                retryable=False,
-            ) from exc
-        except anthropic.RateLimitError as exc:
-            raise _ProviderCallError(
-                "Anthropic rate limit exceeded (HTTP 429).",
-                status_code=429,
-                retryable=False,
-            ) from exc
-        except anthropic.APITimeoutError as exc:
-            raise _ProviderCallError(
-                "Anthropic API request timed out.",
-                status_code=504,
-                retryable=True,
-            ) from exc
-        except anthropic.APIConnectionError as exc:
-            raise _ProviderCallError(
-                "Could not connect to Anthropic API.",
-                status_code=502,
-                retryable=True,
-            ) from exc
-        except anthropic.APIStatusError as exc:
-            raise _ProviderCallError(
-                f"Anthropic API error (HTTP {exc.status_code}): {exc}",
-                status_code=502,
-                retryable=exc.status_code >= 500,
-            ) from exc
-        except anthropic.APIError as exc:
-            raise _ProviderCallError(
-                f"Anthropic API error: {exc}",
-                status_code=502,
-                retryable=False,
-            ) from exc
+        if provider == "gemini":
+            return call_gemini(
+                user_prompt=user_prompt,
+                system_prompt=system_prompt,
+                api_key=self._get_api_key("gemini"),
+                model=model,
+                timeout_seconds=self.timeout_seconds,
+            )
+        if provider == "ollama":
+            return call_ollama(
+                user_prompt=user_prompt,
+                system_prompt=system_prompt,
+                base_url=self.settings.ollama_base_url,
+                model=model,
+                timeout_seconds=self.timeout_seconds,
+                num_gpu=self.settings.ollama_num_gpu,
+            )
+        if provider == "claude":
+            return call_claude(
+                user_prompt=user_prompt,
+                system_prompt=system_prompt,
+                api_key=self._get_api_key("claude"),
+                model=model,
+                client=self._create_claude_client(),
+            )
+        raise ProviderCallError(f"Unsupported provider: {provider}", status_code=400, retryable=False)
 
-        answer_parts = [
-            block.text for block in response.content if getattr(block, "type", None) == "text"
-        ]
-        return "\n".join(answer_parts).strip()
-
-    def _invoke_with_retries(self, provider: str, user_prompt: str) -> str:
-        """Invoke a single concrete provider with bounded retries for transient failures."""
-        provider_dispatch = {
-            "groq": self._call_groq,
-            "gemini": self._call_gemini,
-            "ollama": self._call_ollama,
-            "claude": self._call_claude,
-        }
-        call_fn = provider_dispatch[provider]
+    def _invoke_with_retries(
+        self,
+        provider: str,
+        user_prompt: str,
+        system_prompt: str,
+        deadline: float,
+    ) -> str:
+        """Call one provider with bounded retries for transient errors only."""
         attempts = 1 + self.max_retries
+        last_err: ProviderCallError | None = None
 
-        last_err: _ProviderCallError | None = None
         for attempt in range(attempts):
+            if time.monotonic() > deadline:
+                raise ProviderCallError(
+                    "Overall request time limit exceeded before the provider responded.",
+                    status_code=504,
+                    retryable=False,
+                )
             try:
-                return call_fn(user_prompt)
-            except _ProviderCallError as exc:
+                return self._call_single_provider(provider, user_prompt, system_prompt)
+            except ProviderCallError as exc:
                 last_err = exc
                 if not exc.retryable or attempt >= attempts - 1:
                     raise
-                time.sleep(0.35 * (attempt + 1))
+                delay = min(4.0, 0.4 * (2 ** attempt))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(delay, remaining))
 
         assert last_err is not None
         raise last_err
@@ -441,14 +239,92 @@ class RAGPipeline:
 
         raise RAGPipelineError(f"Unsupported LLM provider: {requested_provider!r}", status_code=400)
 
+    def generate(
+        self,
+        user_prompt: str,
+        system_prompt: str = SYSTEM_PROMPT,
+        provider: str | None = None,
+        local_only: bool | None = None,
+    ) -> GenerationResult:
+        """Generate text with the selected provider or the auto fallback chain."""
+        started = time.perf_counter()
+        is_local_only = self.local_only_mode if local_only is None else local_only
+        requested = (provider or self.default_provider).strip().lower()
+        candidates = self._resolve_candidates(requested, is_local_only)
+        deadline = time.monotonic() + self.settings.llm_overall_timeout_seconds
+        token = CLOUD_BLOCKED.set(is_local_only)
+
+        failures: list[str] = []
+        last_status_code = 503
+
+        try:
+            for idx, candidate in enumerate(candidates):
+                if time.monotonic() > deadline:
+                    failures.append("overall time limit exceeded")
+                    last_status_code = 504
+                    break
+
+                if not self._has_valid_key(candidate):
+                    env_var = _ENV_KEY_BY_PROVIDER.get(candidate, "API key")
+                    msg = f"{candidate.capitalize()} is not configured. Set {env_var} in .env."
+                    if len(candidates) == 1:
+                        raise RAGPipelineError(msg, status_code=503)
+                    failures.append(f"{candidate} skipped (not configured)")
+                    continue
+
+                try:
+                    text = self._invoke_with_retries(candidate, user_prompt, system_prompt, deadline)
+                except ProviderCallError as exc:
+                    last_status_code = exc.status_code
+                    safe = sanitize_provider_message(exc.message)
+                    if len(candidates) == 1:
+                        raise RAGPipelineError(safe, status_code=exc.status_code) from exc
+                    failures.append(f"{candidate} failed ({safe})")
+                    continue
+
+                fallback_triggered = idx > 0 and len(failures) > 0
+                reason = (
+                    f"{'; '.join(failures)} -> switched to {candidate} "
+                    f"({self._get_model_name(candidate)})."
+                    if fallback_triggered
+                    else None
+                )
+                gen_seconds = round(time.perf_counter() - started, 3)
+                return GenerationResult(
+                    text=text.strip(),
+                    provider_used=candidate,
+                    model_used=self._get_model_name(candidate),
+                    requested_provider=requested,
+                    fallback_triggered=fallback_triggered,
+                    fallback_reason=reason,
+                    local_only=is_local_only,
+                    generation_time_seconds=gen_seconds,
+                )
+        finally:
+            CLOUD_BLOCKED.reset(token)
+
+        if is_local_only:
+            detail = "; ".join(failures) or "local model unavailable"
+            raise RAGPipelineError(
+                "Local-only mode could not generate an answer. Cloud fallback is disabled. "
+                + sanitize_provider_message(detail),
+                status_code=last_status_code,
+            )
+        raise RAGPipelineError(
+            "All configured LLM providers failed: " + sanitize_provider_message("; ".join(failures)),
+            status_code=last_status_code,
+        )
+
     def answer_question(
         self,
         question: str,
         top_k: int | None = None,
         provider: str | None = None,
         local_only: bool | None = None,
+        document_ids: list[str] | None = None,
     ) -> RAGResult:
-        """Retrieve relevant document chunks and generate a grounded answer."""
+        """Retrieve relevant document chunks semantically and generate a grounded answer."""
+        total_started = time.perf_counter()
         cleaned_question = question.strip()
         if not cleaned_question:
             raise RAGPipelineError("Question must not be empty.", status_code=400)
@@ -456,96 +332,74 @@ class RAGPipeline:
         is_local_only = self.local_only_mode if local_only is None else local_only
         requested = (provider or self.default_provider).strip().lower()
         candidates = self._resolve_candidates(requested, is_local_only)
-
-        active_preview_provider = candidates[0]
-        active_preview_model = self._get_model_name(active_preview_provider)
+        preview_provider = candidates[0]
+        preview_model = self._get_model_name(preview_provider)
 
         if self.vector_store.total_chunks() == 0:
+            total_s = round(time.perf_counter() - total_started, 3)
             return RAGResult(
                 answer=(
                     "No solar documents are currently indexed. "
                     "Please upload at least one PDF document before asking a question."
                 ),
                 sources=[],
-                provider_used=active_preview_provider,
-                model_used=active_preview_model,
+                provider_used=preview_provider,
+                model_used=preview_model,
                 requested_provider=requested,
-                fallback_triggered=False,
-                fallback_reason=None,
                 local_only=is_local_only,
+                total_time_seconds=total_s,
+                latency_ms=round(total_s * 1000, 1),
             )
 
+        retrieval_started = time.perf_counter()
         effective_top_k = top_k if top_k is not None else self.settings.top_k_results
         query_embedding = self.embedding_service.embed_query(cleaned_question)
         retrieved_chunks = self.vector_store.similarity_search(
             query_embedding=query_embedding,
             top_k=effective_top_k,
+            document_ids=document_ids or None,
         )
+        retrieval_seconds = round(time.perf_counter() - retrieval_started, 3)
 
         if not retrieved_chunks:
+            total_s = round(time.perf_counter() - total_started, 3)
             return RAGResult(
-                answer="I could not find that information in the uploaded solar documents.",
+                answer=INSUFFICIENT_INFORMATION,
                 sources=[],
-                provider_used=active_preview_provider,
-                model_used=active_preview_model,
+                provider_used=preview_provider,
+                model_used=preview_model,
                 requested_provider=requested,
-                fallback_triggered=False,
-                fallback_reason=None,
                 local_only=is_local_only,
+                retrieval_time_seconds=retrieval_seconds,
+                generation_time_seconds=0.0,
+                total_time_seconds=total_s,
+                latency_ms=round(total_s * 1000, 1),
             )
 
-        context_text = format_context_blocks(retrieved_chunks)
-        user_prompt = (
-            f"Document Excerpts:\n{context_text}\n\n"
-            f"Question: {cleaned_question}\n\n"
-            "Provide a grounded answer based strictly on the excerpts above."
+        user_prompt = build_rag_user_prompt(cleaned_question, retrieved_chunks)
+        generated = self.generate(
+            user_prompt=user_prompt,
+            system_prompt=SYSTEM_PROMPT,
+            provider=requested,
+            local_only=is_local_only,
         )
+        answer_text = generated.text or INSUFFICIENT_INFORMATION
+        answer_text, _warnings = validate_citations(answer_text, retrieved_chunks)
+        total_seconds = round(time.perf_counter() - total_started, 3)
 
-        failures: list[str] = []
-        last_status_code = 503
-
-        for idx, candidate in enumerate(candidates):
-            if not self._has_valid_key(candidate):
-                env_var = _ENV_KEY_BY_PROVIDER.get(candidate, "API key")
-                msg = f"{candidate.capitalize()} API key is missing. Set {env_var} in your .env file."
-                if len(candidates) == 1:
-                    raise RAGPipelineError(msg, status_code=503)
-                failures.append(f"{candidate} skipped (API key not configured)")
-                continue
-
-            try:
-                answer_text = self._invoke_with_retries(candidate, user_prompt)
-            except _ProviderCallError as exc:
-                last_status_code = exc.status_code
-                if len(candidates) == 1:
-                    raise RAGPipelineError(exc.message, status_code=exc.status_code) from exc
-                failures.append(f"{candidate} failed ({exc.message})")
-                continue
-
-            if not answer_text:
-                answer_text = "I could not find that information in the uploaded solar documents."
-
-            fallback_triggered = idx > 0 and len(failures) > 0
-            fallback_reason = (
-                f"{'; '.join(failures)} -> switched to {candidate} ({self._get_model_name(candidate)})."
-                if fallback_triggered
-                else None
-            )
-
-            return RAGResult(
-                answer=answer_text,
-                sources=retrieved_chunks,
-                provider_used=candidate,
-                model_used=self._get_model_name(candidate),
-                requested_provider=requested,
-                fallback_triggered=fallback_triggered,
-                fallback_reason=fallback_reason,
-                local_only=is_local_only,
-            )
-
-        raise RAGPipelineError(
-            f"All configured LLM providers failed: {'; '.join(failures)}",
-            status_code=last_status_code,
+        return RAGResult(
+            answer=answer_text,
+            sources=retrieved_chunks,
+            provider_used=generated.provider_used,
+            model_used=generated.model_used,
+            requested_provider=generated.requested_provider,
+            fallback_triggered=generated.fallback_triggered,
+            fallback_reason=generated.fallback_reason,
+            local_only=generated.local_only,
+            retrieval_time_seconds=retrieval_seconds,
+            generation_time_seconds=generated.generation_time_seconds,
+            total_time_seconds=total_seconds,
+            latency_ms=round(total_seconds * 1000, 1),
         )
 
 
@@ -557,3 +411,14 @@ def get_rag_pipeline() -> RAGPipeline:
         vector_store=get_vector_store(),
         app_settings=settings,
     )
+
+
+__all__ = [
+    "RAGPipeline",
+    "RAGPipelineError",
+    "RAGResult",
+    "GenerationResult",
+    "check_ollama_status",
+    "format_context_blocks",
+    "get_rag_pipeline",
+]
